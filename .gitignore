@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.dart_tool/
+build/
+.idea/
+.vscode/
+*.jks
+*.keystore
+key.properties
+/private-assets/

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Редактор маски · ColorReality</title>
+  <link rel="stylesheet" href="./brush/ui.css">
+  <script src="./brush/ui.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><span>ColorReality / Маска</span><h1>Выделите поверхность</h1></header>
+    <p>Бирюзовый цвет показывает выделение. Рисуйте по фото пальцем или мышью. Ластиком очистите мебель, розетки и другие детали.</p>
+    <div class="tools" role="group" aria-label="Инструменты">
+      <button id="add" type="button" aria-pressed="true" disabled>Кисть +</button>
+      <button id="erase" type="button" aria-pressed="false" disabled>Ластик −</button>
+      <button id="pan" type="button" aria-pressed="false" disabled>Навигация</button>
+      <button id="undo" type="button" disabled>Отменить мазок</button>
+      <label>Размер кисти <input id="size" type="range" min="2" max="120" value="30" disabled></label>
+    </div>
+    <label class="zoom">Масштаб <select id="zoom" disabled><option value="1">По ширине</option><option value="2">Увеличить ×2</option><option value="3">Увеличить ×3</option></select></label>
+    <div class="viewport" id="viewport"><canvas id="picture" aria-label="Фото для редактирования маски" hidden></canvas></div>
+    <div class="footer"><p id="status" role="status">Загружаем фотографию…</p><button id="save" type="button" disabled>Сохранить маску</button></div>
+  </main>
+</body>
+</html>
