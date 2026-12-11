@@ -19,7 +19,8 @@
     const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const initialHex = "#97A88C";
     const finishNames = new Map([["matte", "Матовый"], ["satin", "Сатиновый"], ["gloss", "Глянцевый"]]);
-    const lightingNames = new Map([["views", "По ракурсам"], ["iid", "Анализ освещения"]]);
+    const lightingNames = new Map([["views", "По ракурсам"], ["iid", "Анализ освещения"], ["simulation", "Симуляция глянца"]]);
+    const photoRoles = [["photo-file", "main", "основное фото"], ["photo-views", "view"], ["photo-light", "light", "кадр со светом"]];
     const referenceFields = ["reference-first", "reference-second"];
     const variantLabel = item => [hexOf(item.hex) || "Сохранённый цвет", finishNames.get(item.finish), lightingNames.get(item.lighting)].filter(Boolean).join(" · ");
     const dateFormat = new Intl.DateTimeFormat("ru-RU", {day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"});
@@ -48,6 +49,9 @@
         ["image_sequence", "Нужна фотография без анимации или серии кадров."],
         ["image_dimensions_exceeded", "Слишком большое разрешение. Уменьшите фото и попробуйте ещё раз."],
         ["unsupported_bit_depth", "Выберите фото в обычном диапазоне (SDR) или экспортируйте в JPEG."],
+        ["unsupported_hdr", "Не удалось загрузить HDR-снимок. Экспортируйте его в обычный JPEG (SDR)."],
+        ["unsupported_profile", "Не удалось загрузить фото с этим цветовым профилем. Экспортируйте его в JPEG (sRGB)."],
+        ["upload_interrupted", "Передача фото прервалась. Повторите загрузку."],
         ["transparent_image", "Для фото нужен непрозрачный фон. Сохраните его как JPEG или непрозрачный PNG."],
         ["invalid_image", "Фото повреждено или не читается. Выберите другой файл."],
         ["invalid_mask", "Не удалось прочитать выделение для этой версии фото."],
@@ -58,7 +62,7 @@
         ["smart_unavailable", "Умное выделение временно недоступно. Попробуйте выделение по контуру или кисть."],
         ["smart_empty", "Модель не нашла поверхность. Добавьте точку внутри объекта или используйте кисть."],
         ["lighting_unavailable", "Учёт освещения недоступен. Попробуйте другой режим или выберите «Обычный»."],
-        ["lighting_alignment_failed", "Не удалось совместить ракурсы. Замените их или выберите «Обычный»."],
+        ["lighting_alignment_failed", "Не удалось совместить ракурсы. Попробуйте снимок той же стены с небольшим смещением, при том же свете и с теми же заметными деталями. Для гладкой стены можно выбрать «Анализ освещения» без ракурсов, если он доступен, или «Обычный»."],
         ["lighting_reconstruction_failed", "Не удалось оценить освещение. Попробуйте «По ракурсам» с дополнительным фото или выберите «Обычный»."],
         ["lighting_invalid_references", "Не удалось использовать выбранные ракурсы. Замените или уберите их."],
         ["lighting_preview_expired", "Предпросмотр устарел. Запустите его снова, чтобы сохранить вариант."],
@@ -499,66 +503,138 @@
             entry.status.dataset.error = String(!!entry.error);
         }
         text("photo-upload", entries.some(entry => entry.file && entry.error) ? "Повторить загрузку" : "Загрузить фото");
-        allow("photo-upload", entries.some(entry => !!entry.file));
+        allow("photo-upload", !!(upload?.main?.file || upload?.main?.photo) && entries.some(entry => !!entry.file));
         $("photo-continue").hidden = !entries.some(entry => entry.photo);
         allow("photo-continue", !!upload?.main?.photo);
     }
 
     function clearUpload() {
         if (project) project.upload = null;
-        $("photo-file").value = "";
-        $("photo-batch").hidden = true;
-        $("photo-upload-list").replaceChildren();
-        updateUpload();
+        for (const [id] of photoRoles) $(id).value = "";
+        renderUpload();
     }
 
-    $("photo-file").addEventListener("change", event => {
+    const uploadPreviews = new Set();
+    for (const [id] of photoRoles) click(`${id}-pick`, () => $(id).click());
+    for (const [id, role] of photoRoles) $(id).addEventListener("change", event => {
         const selected = [...event.target.files];
-        clearUpload();
-        if (selected.length > 3) {
-            notify("Выберите не больше трёх фото за раз.", "error");
+        if (!selected.length) return;
+        const upload = project.upload || {entries: [], main: null};
+        if (role === "view" && upload.entries.filter(entry => entry.role === role).length + selected.length > 2) {
+            notify("Можно добавить до двух боковых ракурсов. Уберите лишние снимки из списка.", "error");
             return;
         }
-        if (!selected.length) return;
-        const entries = selected.map(file => {
+        if (role !== "view") upload.entries = upload.entries.filter(entry => entry.role !== role);
+        const additions = selected.map(file => {
             const error = !file.size ? "Выбран пустой файл." : file.size > 20 * oneMiB ? "Фото больше 20 МиБ. Выберите меньший файл." : "";
-            return {name: file.name, file: error ? null : file, key: error ? null : newUUID(), state: "Готово к загрузке", error};
+            const preview = error ? null : URL.createObjectURL(file);
+            if (preview) uploadPreviews.add(preview);
+            return {role, name: file.name, file: error ? null : file, preview, key: error ? null : newUUID(), state: "Готово к загрузке", error};
         });
-        const upload = project.upload = {entries, main: entries.find(entry => entry.file)};
-        $("photo-upload-list").replaceChildren(...entries.map((entry, i) => {
+        upload.entries.push(...additions);
+        if (role === "main") upload.main = additions[0];
+        project.upload = upload;
+        renderUpload();
+        const last = upload.entries.at(-1);
+        if (selected.length === 1 && last.error) notify(last.error, "error");
+        else notify("");
+    });
+
+    function renderUpload() {
+        const upload = project?.upload;
+        const entries = upload?.entries || [];
+        const activePreviews = new Set(entries.map(entry => entry.preview));
+        for (const url of uploadPreviews) if (!activePreviews.has(url)) {
+            URL.revokeObjectURL(url);
+            uploadPreviews.delete(url);
+        }
+        const rows = entries.map((entry, i) => {
             const row = make("li", "item");
-            const label = make("label", "item-static upload-entry");
-            const choice = make("input");
-            choice.type = "radio";
-            choice.name = "main-photo";
-            choice.checked = entry === upload.main;
-            choice.dataset.unavailable = String(!entry.file);
-            choice.disabled = !entry.file;
-            choice.setAttribute("aria-label", entry.name);
-            choice.addEventListener("change", () => { upload.main = entry; updateUpload(); });
+            const label = make("div", "item-static upload-entry");
             const copy = make("span", "item-copy");
             entry.status = make("span", "item-meta");
             entry.status.id = `upload-status-${i}`;
             entry.status.setAttribute("aria-live", "polite");
-            choice.setAttribute("aria-describedby", entry.status.id);
+            if (entry.preview) {
+                const img = make("img", "upload-thumb");
+                img.alt = "";
+                img.addEventListener("error", () => { img.hidden = true; }, {once: true});
+                img.src = entry.preview;
+                label.append(img);
+            }
             copy.append(make("span", "", entry.name), entry.status);
-            label.append(choice, copy);
+            label.append(copy);
             row.append(label);
-            return row;
-        }));
-        $("photo-batch").hidden = false;
+            const remove = make("button", "quiet", entry.photo ? "Убрать из набора" : "Убрать");
+            remove.type = "button";
+            remove.disabled = busy;
+            remove.setAttribute("aria-label", `Убрать из набора: ${entry.name}`);
+            remove.addEventListener("click", () => {
+                upload.entries.splice(upload.entries.indexOf(entry), 1);
+                $(photoRoles.find(([, role]) => role === entry.role)[0]).value = "";
+                if (upload.main === entry) upload.main = null;
+                if (upload.entries.length) renderUpload();
+                else clearUpload();
+            });
+            row.append(remove);
+            return {row, role: entry.role};
+        });
+        for (const [id, role, name] of photoRoles) {
+            const group = rows.filter(item => item.role === role);
+            $(`${id}-list`).replaceChildren(...group.map(item => item.row));
+            if (role !== "view") text(`${id}-pick`, `${group.length ? "Заменить" : "Выбрать"} ${name}`);
+            $(`${id}-pick`).hidden = role === "view" && group.length >= 2;
+        }
         updateUpload();
-        if (entries.length === 1 && entries[0].error) notify(entries[0].error, "error");
-        else notify("");
-    });
+    }
+
+    async function convertUpload(entry) {
+        const canvas = document.createElement("canvas");
+        let image, blob;
+        try {
+            image = await window.MiniAppCanvas.decode(entry.file);
+            const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+            const scale = Math.min(1, 2048 / Math.max(width, height));
+            canvas.width = Math.max(1, Math.round(width * scale));
+            canvas.height = Math.max(1, Math.round(height * scale));
+            const context = canvas.getContext("2d", {alpha: false, colorSpace: "srgb"});
+            context.fillStyle = "white";
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+            blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.94));
+            if (blob?.type !== "image/jpeg" || !blob.size || blob.size > 20 * oneMiB) throw new Error();
+        } catch {
+            throw new UserError("На этом устройстве не удалось преобразовать фото. Экспортируйте его в обычный JPEG (sRGB) в галерее или фоторедакторе.");
+        } finally {
+            image?.close?.();
+            canvas.width = canvas.height = 0;
+        }
+        entry.preview = URL.createObjectURL(blob);
+        uploadPreviews.add(entry.preview);
+        entry.file = blob;
+        entry.name = `${entry.name.replace(/\.[^.]+$/, "")}-sRGB.jpg`;
+        entry.key = newUUID();
+        entry.error = "";
+        entry.converted = true;
+        entry.state = "Загружается копия sRGB…";
+        renderUpload();
+    }
+
+    async function uploadPhoto(entry) {
+        const type = entry.file.type.toLowerCase();
+        return api(`${projectPath(project.item.id)}/photos?upload_id=${entry.key}`, {
+            method: "POST", body: entry.file, contentType: uploadTypes.has(type) ? type : "application/octet-stream", deadline: 125000,
+        });
+    }
 
     async function openUploaded() {
         const {main, entries} = project.upload;
         const photo = main?.photo;
         if (!photo) return;
-        const references = entries.filter(entry => entry !== main && entry.photo).map(entry => entry.photo);
+        const references = entries.filter(entry => entry.role === "view" && entry.photo).map(entry => entry.photo);
+        const lightPhoto = entries.find(entry => entry.role === "light")?.photo;
         try {
-            await openEditor(photo.id, photo, null, references);
+            await openEditor(photo.id, photo, null, references, lightPhoto);
             clearUpload();
         } catch (error) {
             notify(`Фото загружено. ${explanation(error)}`, "error");
@@ -568,34 +644,48 @@
     submit("photo-upload-form", () => action("Загружаем фото…", async () => {
         const upload = project.upload;
         if (!upload) return;
-        for (const entry of upload.entries.filter(item => item.file)) {
-            const type = entry.file.type.toLowerCase();
-            entry.state = "Загружается…";
+        for (const entry of [upload.main, ...upload.entries.filter(item => item !== upload.main)].filter(item => item?.file)) {
+            entry.state = entry.converted ? "Загружается копия sRGB…" : "Загружается…";
             entry.error = "";
             updateUpload();
             try {
-                const photo = await api(`${projectPath(project.item.id)}/photos?upload_id=${entry.key}`, {
-                    method: "POST", body: entry.file, contentType: uploadTypes.has(type) ? type : "application/octet-stream", deadline: 125000,
-                });
+                let photo;
+                try {
+                    photo = await uploadPhoto(entry);
+                } catch (error) {
+                    if (entry.converted || !(error instanceof ApiError) || error.status !== 422 ||
+                        !["unsupported_profile", "unsupported_hdr"].includes(error.code)) throw error;
+                    entry.state = "Готовим копию JPEG (sRGB)…";
+                    updateUpload();
+                    await convertUpload(entry);
+                    photo = await uploadPhoto(entry);
+                }
                 entry.photo = {...photo, localName: entry.name};
                 entry.file = null;
-                entry.state = "Загружено";
+                entry.state = entry.converted ? "Загружена копия sRGB" : "Загружено";
                 insertFirst(project.photos, entry.photo);
             } catch (error) {
-                entry.error = explanation(error);
-                if (error.status === 401) break;
+                entry.error = error instanceof ApiError && (error.code === "invalid_input" || (!error.code && error.status === 422))
+                    ? "Сервер не принял запрос на загрузку фото. Закройте и заново откройте Mini App перед повтором."
+                    : explanation(error);
+                if (error.status === 401 || entry === upload.main) break;
             } finally {
                 updateUpload();
             }
         }
         renderPhotos();
-        if (upload.entries.every(entry => entry.photo)) await openUploaded();
+        if (upload.entries.every(entry => entry.photo)) {
+            await openUploaded();
+            if (feedbackKind !== "error" && upload.entries.some(entry => entry.converted)) {
+                notify("Фото с неподдерживаемым профилем загружены как копии JPEG (sRGB). Оттенки могут немного отличаться.");
+            }
+        }
         else if (!accessToken) notify(errors.get("invalid_session"), "error");
         else if (upload.entries.length === 1) notify(upload.entries[0].error, "error");
         else if (upload.entries.some(entry => entry.photo)) {
             notify(upload.main?.photo ? "Не все фото загрузились. Повторите загрузку или откройте основное." :
-                "Выберите основное из загруженных фото или повторите загрузку.", "error");
-        } else notify("Фото не загрузились. Проверьте сообщения рядом с файлами.", "error");
+                "Повторите загрузку основного фото.", "error");
+        } else notify(upload.main?.error || "Фото не загрузились. Проверьте сообщения рядом с файлами.", "error");
     }));
     click("photo-continue", () => action("Открываем фото…", openUploaded));
 
@@ -638,7 +728,7 @@
         return photo.id !== main.id && !!main.image_id && !!photo.image_id && photo.image_id !== main.image_id;
     }
 
-    async function openEditor(id, info = null, selectedSurface = null, initialReferences = []) {
+    async function openEditor(id, info = null, selectedSurface = null, initialReferences = [], initialLight = null) {
         const [photo, raw] = await Promise.all([info || api(photoPath(id)), api(`${photoPath(id)}/raster`, {responseType: "blob"})]);
         const image = await decodeRaster(raw, photo);
         if (editor) disposeEditor();
@@ -652,7 +742,9 @@
             photo, surfaces: newPage(), variants: newPage(), surface: null, savedEdit: board.editId,
             step: "mask", tool: "brush", points: [], label: 1, auto: "edges",
             preview: null, viewing: null, comparison: null, showOriginal: false, draft: null, conflict: null,
-            lighting: viewsAvailable && refs.length ? "views" : "standard", references: [refs[0] || null, refs[1] || null],
+            lighting: viewsAvailable && initialLight && isReference(initialLight, photo) ? "simulation" : viewsAvailable && refs.length ? "views" : "standard",
+            references: [refs[0] || null, refs[1] || null], lightPhoto: initialLight, lightPoint: null, lightImage: null,
+            glare: null, finishPreviews: null,
             estimate: null, pointEstimate: null, sample: null, corners: [], favoritesVisible: false,
         };
         text("editor-project", project.item.name);
@@ -668,8 +760,13 @@
         $("paint-finish").value = "matte";
         $("lighting-views").hidden = $("lighting-views").disabled = !viewsAvailable;
         $("lighting-iid").hidden = $("lighting-iid").disabled = workspace.light_model !== true;
+        $("lighting-simulation").hidden = $("lighting-simulation").disabled = !viewsAvailable;
         $("lighting-mode").value = editor.lighting;
+        for (const [id, value] of [["glare-x", 500], ["glare-y", 500], ["glare-width", 100], ["glare-strength", 100]]) $(id).value = value;
         renderReferences();
+        if (editor.lighting === "simulation") {
+            try { await loadLightPhoto(); } catch (error) { notify(explanation(error), "error"); }
+        }
         $("photo-settings").open = $("color-details").open = false;
         $("photo-rotation").value = "90";
         $("mask-file").value = "";
@@ -703,7 +800,8 @@
 
     function disposeEditor() {
         board.close();
-        editor.preview?.image.close?.();
+        clearPreview();
+        editor.lightImage?.close?.();
         editor.viewing?.image.close?.();
         editor.comparison?.first.image.close?.();
         editor.comparison?.second.image.close?.();
@@ -729,6 +827,8 @@
         }
 
         const selected = step === "color" ? preview : step === "variants" ? viewing : null;
+        $("finish-switch").hidden = !editor.finishPreviews;
+        for (const finish of finishNames.keys()) pressed(`finish-${finish}`, preview?.finish === finish);
         const info = step === "color" ? preview?.lightingInfo : null;
         $("lighting-status").hidden = !info;
         const lightingStatus = info ? lightingSummary(info, preview.request.reference_ids.length) : "";
@@ -831,10 +931,12 @@
         allow("crop-save", active && !!cropRectangle()?.slice(2).every(value => value >= 2));
         allow("crop-reset", active && editor.corners.length > 0);
         allow("paint-finish", active);
-        allow("lighting-mode", active && (!$("lighting-views").disabled || !$("lighting-iid").disabled));
+        allow("lighting-mode", active && (!$("lighting-views").disabled || !$("lighting-iid").disabled || !$("lighting-simulation").disabled));
         for (const id of referenceFields) allow(id, active && $(id).options.length > 1);
-        const canRender = active && ready && !!hex && (editor.lighting !== "views" || editor.references.some(Boolean));
+        const canRender = active && ready && !!hex && (editor.lighting !== "views" || editor.references.some(Boolean))
+            && (editor.lighting !== "simulation" || !!(editor.glare || editor.lightPoint));
         allow("preview-render", canRender);
+        allow("preview-finishes", canRender);
         allow("preview-save", canRender && !!preview && preview.hex === hex && preview.finish === $("paint-finish").value && !preview.saved);
         allow("color-add-favorite", active && !!hex);
         allow("catalog-run", active && ($("catalog-source").value === "photo" ? ready : !!hex));
@@ -856,7 +958,10 @@
     }
 
     function clearPreview() {
-        editor.preview?.image.close?.();
+        if (editor.finishPreviews) {
+            for (const preview of editor.finishPreviews.values()) preview.image.close?.();
+            editor.finishPreviews = null;
+        } else editor.preview?.image.close?.();
         editor.preview = null;
         if (editor.step === "color") editor.showOriginal = false;
     }
@@ -1189,7 +1294,21 @@
 
     function renderReferences() {
         const {lighting, references, photo: main} = editor;
-        $("lighting-references").hidden = $("lighting-help").hidden = lighting === "standard";
+        $("light-setup").hidden = lighting !== "simulation";
+        $("lighting-references").hidden = !["views", "iid"].includes(lighting);
+        $("lighting-help").hidden = $("lighting-references").hidden;
+        if (lighting === "simulation") {
+            const {items, more, number} = project.photos;
+            const choices = items.filter(photo => isReference(photo, main));
+            const selected = editor.lightPhoto;
+            if (selected && !choices.some(photo => photo.id === selected.id)) choices.unshift(selected);
+            $("light-photo").replaceChildren(new Option("Выберите общий кадр", ""), ...choices.map(photo => new Option(photoTitle(photo), photo.id)));
+            $("light-photo").value = selected?.id || "";
+            $("light-more").hidden = number > 0 && !more;
+            drawLightPhoto();
+            drawGlarePhoto();
+            return;
+        }
         if (lighting === "standard") return;
         text("lighting-help", lighting === "views" ? "Выберите один или два снимка той же поверхности." : "До двух ракурсов, можно без них.");
         const photos = project.photos;
@@ -1207,12 +1326,103 @@
         text("references-more", photos.number ? "Показать ещё фото" : "Загрузить фото проекта");
     }
 
+    function drawGlarePhoto() {
+        drawMarkedPhoto($("glare-map"), board.photo, editor.glare);
+        $("glare-reset").hidden = !editor.glare;
+    }
+
+    function drawLightPhoto() {
+        const canvas = $("light-map"), image = editor.lightImage;
+        canvas.hidden = !image;
+        allow("light-x", !!image);
+        allow("light-y", !!image);
+        const [x, y] = editor.lightPoint || [500, 500];
+        $("light-x").value = x;
+        $("light-y").value = y;
+        if (image) drawMarkedPhoto(canvas, image, editor.lightPoint);
+    }
+
+    function drawMarkedPhoto(canvas, image, point) {
+        canvas.width = Math.min(image.width, 640);
+        canvas.height = Math.max(1, Math.round(image.height * canvas.width / image.width));
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+        if (!point) return;
+        const [x, y] = point;
+        ctx.beginPath();
+        ctx.arc(x * canvas.width / 1000, y * canvas.height / 1000, 8, 0, 2 * Math.PI);
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = "#111";
+        ctx.stroke();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#fff";
+        ctx.stroke();
+    }
+
+    const glareControls = ["glare-x", "glare-y", "glare-width", "glare-strength"];
+    function updateGlare() {
+        if (busy || editor.lighting !== "simulation") return;
+        editor.glare = glareControls.map(id => +$(id).value);
+        clearPreview();
+        drawGlarePhoto();
+        syncEditorView();
+    }
+    for (const id of glareControls) $(id).addEventListener("input", updateGlare);
+    $("glare-map").addEventListener("click", event => {
+        if (busy) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        $("glare-x").value = Math.round(1000 * (event.clientX - box.left) / box.width);
+        $("glare-y").value = Math.round(1000 * (event.clientY - box.top) / box.height);
+        updateGlare();
+    });
+    click("glare-reset", () => {
+        editor.glare = null;
+        clearPreview();
+        drawGlarePhoto();
+        syncEditorView();
+    });
+
+    async function loadLightPhoto() {
+        const photo = editor.lightPhoto;
+        if (!photo) return;
+        if (!editor.lightImage) editor.lightImage = await decodeRaster(await api(`${photoPath(photo.id)}/raster`, {responseType: "blob"}), photo, "кадр со светом");
+        drawLightPhoto();
+    }
+
+    function setLightPoint(x, y) {
+        if (busy || !editor?.lightImage || editor.lighting !== "simulation") return;
+        editor.lightPoint = [x, y].map(value => Math.round(Math.max(0, Math.min(1000, value))));
+        clearPreview();
+        drawLightPhoto();
+        syncEditorView();
+    }
+
+    $("light-map").addEventListener("click", event => {
+        const box = event.currentTarget.getBoundingClientRect();
+        setLightPoint(1000 * (event.clientX - box.left) / box.width, 1000 * (event.clientY - box.top) / box.height);
+    });
+    for (const id of ["light-x", "light-y"]) $(id).addEventListener("input", () => setLightPoint(+$("light-x").value, +$("light-y").value));
+    $("light-photo").addEventListener("change", event => action("Открываем кадр со светом…", async () => {
+        editor.lightImage?.close?.();
+        editor.lightImage = editor.lightPoint = null;
+        editor.lightPhoto = project.photos.items.find(photo => photo.id === event.target.value) || null;
+        clearPreview();
+        renderReferences();
+        syncEditorView();
+        await loadLightPhoto();
+    }));
+    click("light-more", () => action("Загружаем фото проекта…", async () => {
+        await loadPhotos();
+        renderReferences();
+    }));
+
     $("lighting-mode").addEventListener("change", event => {
         if (editor.lighting === event.target.value) return;
         editor.lighting = event.target.value;
         clearPreview();
         renderReferences();
         syncEditorView();
+        if (editor.lighting === "simulation" && editor.lightPhoto && !editor.lightImage) action("Открываем кадр со светом…", loadLightPhoto);
     });
     for (const [i, id] of referenceFields.entries()) $(id).addEventListener("change", event => {
         const candidate = project.photos.items.find(photo => photo.id === event.target.value);
@@ -1238,11 +1448,13 @@
         return {id, mode, status, count: +count};
     }
 
-    function lightingSummary({status, count}, requested) {
+    function lightingSummary({mode, status, count}, requested) {
+        if (mode === "simulation") return "Показан условный блик по вашим настройкам. Это симуляция, а не прогноз реального отражения.";
         const referenceCount = requested ? `${count} из ${requested}` : count;
         const evidence = status === "reflections_detected" ? "Есть признаки бликов. Это не измерение глянца." :
-            "Нет надёжных признаков бликов. По этим фото нельзя оценить глянец.";
-        return `Учтено ракурсов: ${referenceCount}. ${evidence}`;
+            "Надёжных бликов нет, поэтому матовый и глянцевый предпросмотры одинаковы.";
+        const fallback = requested && !count ? " Ракурсы не совместились: использовано только основное фото." : "";
+        return `Учтено ракурсов: ${referenceCount}.${fallback} ${evidence}`;
     }
 
     $("target-hex").addEventListener("input", () => onTarget(null));
@@ -1252,28 +1464,62 @@
     });
     $("color-picker").addEventListener("input", event => setTarget(event.target.value.toUpperCase()));
     $("paint-finish").addEventListener("change", () => {
-        if (editor.preview?.finish !== $("paint-finish").value) clearPreview();
+        const finish = $("paint-finish").value;
+        if (editor.finishPreviews) editor.preview = editor.finishPreviews.get(finish);
+        else if (editor.preview?.finish !== finish) clearPreview();
         syncEditorView();
     });
-    click("preview-render", () => action("Готовим предпросмотр цвета…", async () => {
+    for (const finish of finishNames.keys()) click(`finish-${finish}`, () => {
+        $("paint-finish").value = finish;
+        editor.preview = editor.finishPreviews.get(finish);
+        editor.showOriginal = false;
+        syncEditorView();
+        showStage();
+    });
+    async function renderFinish(finish) {
         const hex = requireHex($("target-hex").value);
-        const finish = $("paint-finish").value;
         const request = {...surfaceVersion(), hex, finish};
         const enhanced = editor.lighting !== "standard";
         if (enhanced) {
             request.lighting = editor.lighting;
             request.reference_ids = editor.references.filter(Boolean).map(photo => photo.id);
-            clearPreview();
-            syncEditorView();
+            if (editor.lighting === "simulation") {
+                request.reference_ids = [];
+                if (editor.glare) request.glare = editor.glare;
+                else {
+                    request.reference_ids = [editor.lightPhoto.id];
+                    request.light_point = editor.lightPoint;
+                }
+            }
         }
         const result = await api(`${editorPath()}/preview`, {method: "POST", json: request, responseType: "blob", withHeaders: enhanced, deadline: 95000});
         const lightingInfo = enhanced ? readLightingPreview(result.headers, request) : null;
         const image = await decodeRaster(enhanced ? result.blob : result, editor.photo, "предпросмотр");
+        return {request, hex, finish, image, lighting: lightingInfo?.mode, lightingInfo, saved: false};
+    }
+    click("preview-render", () => action("Готовим предпросмотр цвета…", async () => {
         clearPreview();
-        editor.preview = {request, hex, finish, image, lighting: lightingInfo?.mode, lightingInfo, saved: false};
+        syncEditorView();
+        editor.preview = await renderFinish($("paint-finish").value);
         syncEditorView();
         showStage();
         return "Предпросмотр готов. Вариант ещё не сохранён.";
+    }));
+    click("preview-finishes", () => action("Готовим три финиша…", async () => {
+        clearPreview();
+        syncEditorView();
+        const previews = new Map();
+        try {
+            for (const finish of finishNames.keys()) previews.set(finish, await renderFinish(finish));
+        } catch (error) {
+            for (const preview of previews.values()) preview.image.close?.();
+            throw error;
+        }
+        editor.finishPreviews = previews;
+        editor.preview = previews.get($("paint-finish").value);
+        syncEditorView();
+        showStage();
+        return "Три финиша готовы. Переключайте их под предпросмотром.";
     }));
     click("preview-save", () => action("Сохраняем вариант…", async () => {
         const {preview} = editor;

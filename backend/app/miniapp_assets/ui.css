@@ -102,9 +102,12 @@ label { display: block; font-size: 0.9rem; font-weight: 650; }
 .collection { gap: 0.5rem; }
 .card form, .form-pair { display: grid; gap: 0.45rem; }
 form > button, .collection > button { justify-self: start; }
-#photo-batch { min-width: 0; margin: 0; padding: 0; border: 0; }
-#photo-batch legend { margin-bottom: 0.3rem; font-size: 0.9rem; font-weight: 650; }
-.upload-entry { cursor: pointer; padding-block: 0.3rem; }
+.upload-slot { display: grid; justify-items: start; gap: 0.4rem; min-width: 0; margin: 0; padding: 0.45rem 0 0.65rem; border: 0; }
+.upload-slot legend { padding: 0; font-size: 0.9rem; font-weight: 650; }
+.upload-slot .items { width: 100%; }
+.upload-thumb { width: 3rem; height: 3rem; flex: none; border-radius: 0.4rem; object-fit: cover; }
+.light-map { max-width: 100%; height: auto; cursor: crosshair; }
+.upload-entry { padding-block: 0.3rem; overflow-wrap: anywhere; }
 .upload-entry [data-error="true"] { color: var(--danger); }
 .form-pair label:not(:first-child) { margin-top: 0.2rem; }
 .actions, .tool-row, .action-row, .color-inputs, .split-head { display: flex; align-items: center; flex-wrap: wrap; gap: 0.42rem; }

@@ -76,8 +76,14 @@ class Estimate(Payload):
 class Paint(SurfaceVersion):
     hex: HexColor
     finish: PaintFinish = "matte"
-    lighting: Literal["standard", "views", "iid"] = "standard"
+    lighting: Literal["standard", "views", "iid", "simulation"] = "standard"
     reference_ids: Annotated[tuple[UUID, ...], Field(max_length=2)] = ()
+    light_point: tuple[Annotated[int, Field(strict=True, ge=0, le=1000)],
+                       Annotated[int, Field(strict=True, ge=0, le=1000)]] | None = None
+    glare: tuple[Annotated[int, Field(strict=True, ge=0, le=1000)],
+                 Annotated[int, Field(strict=True, ge=0, le=1000)],
+                 Annotated[int, Field(strict=True, ge=25, le=200)],
+                 Annotated[int, Field(strict=True, ge=0, le=200)]] | None = None
 
     @model_validator(mode="after")
     def check_references(self) -> Self:
@@ -85,6 +91,11 @@ class Paint(SurfaceVersion):
             raise ValueError("Expected distinct reference photos")
         if (self.lighting == "standard" and self.reference_ids) or (self.lighting == "views" and not self.reference_ids):
             raise ValueError("Reference photos do not match the lighting mode")
+        if self.lighting == "simulation":
+            if len(self.reference_ids) != int(self.light_point is not None) or (self.glare is None and self.light_point is None):
+                raise ValueError("Simulation requires a glare or a marked light photo")
+        elif self.light_point is not None or self.glare is not None:
+            raise ValueError("Light settings are only used for simulation")
         return self
 
 

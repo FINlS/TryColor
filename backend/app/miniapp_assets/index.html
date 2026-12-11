@@ -68,14 +68,26 @@
         </header>
         <section class="card upload-card" aria-labelledby="photo-upload-title">
           <h2 id="photo-upload-title">Добавьте фото</h2>
-          <p class="muted">Выберите основное фото и до двух ракурсов той же поверхности. Ракурсы снимайте чуть сбоку, при том же свете, без вспышки и фильтров.</p>
+          <p class="muted">На основном фото будет результат покраски. Для боковых ракурсов оставьте в кадре тот же участок стены и не меняйте свет. Общий кадр можно снять от двери, чтобы были видны стена и лампа или окно.</p>
           <p id="photo-file-help" class="muted">JPEG, PNG или HEIC/HEIF, до 20 МиБ на фото.</p>
           <form id="photo-upload-form">
-            <label for="photo-file">Файлы фотографий</label>
-            <input id="photo-file" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.jpg,.jpeg,.png,.heic,.heif" aria-describedby="photo-file-help" multiple>
-            <fieldset id="photo-batch" hidden>
-              <legend>Выберите основное фото</legend>
-              <ul id="photo-upload-list" class="items"></ul>
+            <fieldset class="upload-slot">
+              <legend>Основное фото</legend>
+              <input id="photo-file" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.jpg,.jpeg,.png,.heic,.heif" aria-label="Основное фото" hidden>
+              <ul id="photo-file-list" class="items"></ul>
+              <button id="photo-file-pick" type="button" class="quiet" aria-describedby="photo-file-help">Выбрать основное фото</button>
+            </fieldset>
+            <fieldset class="upload-slot">
+              <legend>Боковые ракурсы (до двух)</legend>
+              <input id="photo-views" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.jpg,.jpeg,.png,.heic,.heif" aria-label="Боковые ракурсы" multiple hidden>
+              <ul id="photo-views-list" class="items"></ul>
+              <button id="photo-views-pick" type="button" class="quiet" aria-describedby="photo-file-help">Добавить ракурс</button>
+            </fieldset>
+            <fieldset class="upload-slot">
+              <legend>Общий кадр с лампой или окном (необязательно)</legend>
+              <input id="photo-light" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.jpg,.jpeg,.png,.heic,.heif" aria-label="Общий кадр со светом" hidden>
+              <ul id="photo-light-list" class="items"></ul>
+              <button id="photo-light-pick" type="button" class="quiet" aria-describedby="photo-file-help">Выбрать кадр со светом</button>
             </fieldset>
             <div class="actions">
               <button id="photo-upload" type="submit" class="primary" disabled>Загрузить фото</button>
@@ -248,6 +260,7 @@
                   <option value="standard">Обычный</option>
                   <option id="lighting-views" value="views">По ракурсам</option>
                   <option id="lighting-iid" value="iid" hidden disabled>Анализ освещения</option>
+                  <option id="lighting-simulation" value="simulation">Симуляция глянца</option>
                 </select>
               </div>
               <p id="lighting-help" class="muted" hidden></p>
@@ -261,9 +274,37 @@
                 <p id="references-empty" class="muted" hidden></p>
                 <button id="references-more" type="button" class="quiet">Загрузить фото проекта</button>
               </div>
+              <div id="light-setup" class="subpanel" hidden>
+                <p class="muted">Отметьте центр блика на основном фото или укажите лампу на общем кадре.</p>
+                <canvas id="glare-map" class="light-map" aria-label="Основное фото для размещения блика"></canvas>
+                <label for="glare-x">Блик по горизонтали</label>
+                <input id="glare-x" type="range" min="0" max="1000" value="500">
+                <label for="glare-y">Блик по вертикали</label>
+                <input id="glare-y" type="range" min="0" max="1000" value="500">
+                <label for="glare-width">Ширина блика</label>
+                <input id="glare-width" type="range" min="25" max="200" value="100">
+                <label for="glare-strength">Сила блика</label>
+                <input id="glare-strength" type="range" min="0" max="200" value="100">
+                <button id="glare-reset" type="button" class="quiet" hidden>Убрать ручной блик</button>
+                <label for="light-photo">Общий кадр со светом</label>
+                <select id="light-photo"></select>
+                <button id="light-more" type="button" class="quiet">Показать ещё фото проекта</button>
+                <p class="muted">Нажмите на лампу или окно на фото. Положение блика приблизительное: объём комнаты не восстанавливается.</p>
+                <canvas id="light-map" class="light-map" hidden></canvas>
+                <label for="light-x">Положение по горизонтали</label>
+                <input id="light-x" type="range" min="0" max="1000" value="500" disabled>
+                <label for="light-y">Положение по вертикали</label>
+                <input id="light-y" type="range" min="0" max="1000" value="500" disabled>
+              </div>
               <div class="actions color-actions">
                 <button id="preview-render" type="button" class="primary">Предпросмотр</button>
+                <button id="preview-finishes" type="button">Сравнить три финиша</button>
                 <button id="preview-save" type="button" disabled>Сохранить вариант</button>
+              </div>
+              <div id="finish-switch" class="actions" role="group" aria-label="Финиш предпросмотра" hidden>
+                <button id="finish-matte" type="button">Матовый</button>
+                <button id="finish-satin" type="button">Сатиновый</button>
+                <button id="finish-gloss" type="button">Глянцевый</button>
               </div>
               <p class="muted">Это цифровой предпросмотр. Перед покупкой проверьте физический выкрас.</p>
               <details id="color-details" class="subpanel">

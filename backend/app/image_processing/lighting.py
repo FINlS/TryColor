@@ -15,8 +15,8 @@ from .core import (
 from .raster import ImageProcessingError
 
 
-EnhancedMode = Literal["views", "iid"]
-LIGHTING_VERSION = "lighting-v1"
+EnhancedMode = Literal["views", "iid", "simulation"]
+LIGHTING_VERSION = "lighting-v3"
 _ANALYSIS_SIDE = 1024
 _FLOOR = 0.002
 _FINISH = {"matte": (0.12, 0.), "satin": (0.48, 0.), "gloss": (1.08, 0.45)}
@@ -113,11 +113,19 @@ def _coherent_peaks(signal):
     return np.where(density >= 13, signal, 0.)
 
 
-def _compare_view(pixels, primary, unclipped, wall, main_features, detector, reference):
+def _compare_view(pixels, primary, unclipped, wall, feature_sets, reference):
     other = _analysis_pixels(reference)
     if np.array_equal(pixels, other):
         return None
-    transform = _homography(main_features, _features(detector, other), wall.astype(np.uint8))
+    mask = wall.astype(np.uint8)
+    transform = None
+    for detector, main_features, edge_features in feature_sets():
+        reference_features = _features(detector, other)
+        transform = _homography(main_features, reference_features, mask)
+        if transform is None:
+            transform = _homography(edge_features, reference_features, mask)
+        if transform is not None:
+            break
     if transform is None:
         return None
     size = pixels.shape[1], pixels.shape[0]
@@ -216,9 +224,10 @@ def _intrinsics(model, image, primary, wall, unclipped):
         raise bad_fit()
 
     positive = np.clip(_y(residual) * float(fitted[1]), 0., 0.30)
-    base = cv2.GaussianBlur(ya, (0, 0), 4.)
     # A neural residual alone is insufficient: require a photographed, relatively neutral local peak.
-    peak = np.maximum(ya - base - 0.025, 0.)
+    fine = cv2.GaussianBlur(ya, (0, 0), 4.)
+    broad = cv2.GaussianBlur(ya, (0, 0), max(8., max(w, h) / 48.))
+    peak = np.maximum(ya - np.minimum(fine, broad) - 0.025, 0.)
     neutral = np.ptp(primary, axis=-1) < 0.06 + 0.22 * ya
     observed = _coherent_peaks(np.where(wall & unclipped & neutral & (ya > 0.10), np.minimum(positive, peak), 0.))
     old_pigment = cv2.GaussianBlur(_y(albedo), (0, 0), 2.)
@@ -274,6 +283,35 @@ def _render(image, coverage, diffuse, reflection, lighting_tint, target_srgb, fi
     return Image.fromarray(output), () if enough else ("low_luminance_reference",)
 
 
+def simulate_finish(image, mask, target, *, finish: PaintFinish, light_point=None, glare=None) -> LightingRender:
+    _work_image(image)
+    coverage = _mask_pixels(image, mask)
+    ys, xs = np.nonzero(coverage >= _CORE_ALPHA)
+    if not xs.size:
+        ys, xs = np.nonzero(coverage)
+    if not xs.size:
+        raise ImageProcessingError("empty_mask", "A mask must contain some nonzero coverage.")
+    x0, y0 = xs.min(), ys.min()
+    width, height = xs.max() - x0 + 1, ys.max() - y0 + 1
+    spread = {"matte": 0.35, "satin": 0.23, "gloss": 0.15}[finish]
+    strength = 1.
+    if glare is None:
+        x, y = light_point
+        cx, cy = x0 + width * (0.15 + 0.70 * x / 1000), y0 + height * (0.15 + 0.70 * y / 1000)
+    else:
+        x, y, spread_percent, strength_percent = glare
+        cx, cy = (image.width - 1) * x / 1000, (image.height - 1) * y / 1000
+        spread *= spread_percent / 100
+        strength = strength_percent / 100
+    xx = (np.arange(image.width, dtype=np.float32) - cx) / max(width * spread, 1.)
+    yy = (np.arange(image.height, dtype=np.float32) - cy) / max(height * spread, 1.)
+    lobe = 0.22 * strength * np.exp(-0.5 * (yy[:, None] ** 2 + xx ** 2))
+    diffuse = _y(_LINEAR_F32[np.asarray(image)])
+    lobe *= np.clip(diffuse / 0.12, 0., 1.)
+    rendered, warnings = _render(image, coverage, diffuse, lobe, None, target, finish)
+    return LightingRender(rendered, (), "no_reflection_evidence", warnings + ("simulated_lighting",))
+
+
 def recolor_with_lighting(
     image: Image.Image, mask: Image.Image, target: Triplet, *, finish: PaintFinish,
     references: tuple[Image.Image, ...] = (), model: LightModel | None = None,
@@ -294,21 +332,35 @@ def recolor_with_lighting(
     observed = np.zeros(pixels.shape[:2], dtype=np.float32)
     accepted = []
     if references:
-        detector = cv2.SIFT_create(nfeatures=2600)
-        main = _features(detector, pixels, wall.astype(np.uint8))
+        mask = wall.astype(np.uint8)
+        # Use a narrow band of nearby detail when the surface itself lacks features.
+        radius = int(np.clip(round(max(size) * 0.025), 4, 24))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+        expanded = cv2.dilate(mask, kernel)
+        feature_cache = []
+
+        def feature_sets():
+            # The second pass picks up faint plaster texture without weakening match validation.
+            for i, (limit, contrast) in enumerate(((2600, 0.04), (5000, 0.008))):
+                if i == len(feature_cache):
+                    detector = cv2.SIFT_create(nfeatures=limit, contrastThreshold=contrast)
+                    feature_cache.append((detector, _features(detector, pixels, mask),
+                                          _features(detector, pixels, expanded)))
+                yield feature_cache[i]
+
         for index, reference in enumerate(references):
             _work_image(reference)
-            signal = _compare_view(pixels, primary, clear, wall, main, detector, reference)
+            signal = _compare_view(pixels, primary, clear, wall, feature_sets, reference)
             if signal is not None:
                 accepted.append(index)
                 np.maximum(observed, signal, out=observed)
-        if not accepted:
+        if not accepted and model is None:
             raise ImageProcessingError("lighting_alignment_failed", "No reference reliably matched the wall in unchanged light.")
 
     pigment, tint = None, None
     if model is not None:
         predicted, pigment, tint = _intrinsics(model, image, primary, wall, clear)
-        if references:
+        if accepted:
             # For multiple views the model can corroborate an observed change, not place a new reflection.
             observed = np.minimum(observed, 0.72 * observed + predicted)
         else:

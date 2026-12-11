@@ -106,6 +106,32 @@ def test_lighting_previews_authorize_inputs_and_publish_exact_bytes(miniapp_data
         assert client.get(persisted, headers=owner).content == gloss
         default_preview = client.post(url + "/preview", headers=owner, json=paint)
         assert default_preview.status_code == 200 and "x-lighting-preview" not in default_preview.headers
+        sim = paint | {"lighting": "simulation", "reference_ids": [third["id"]], "finish": "gloss"}
+        assert client.post(url + "/preview", headers=owner, json=sim).status_code == 422
+        sim["light_point"] = [200, 150]
+        assert client.post(url + "/preview", headers=owner, json=sim | {"reference_ids": [cross_owner["id"]]}).status_code == 404
+        simulated = client.post(url + "/preview", headers=owner, json=sim)
+        assert simulated.status_code == 200 and simulated.headers["x-lighting-mode"] == "simulation"
+        matte_sim = client.post(url + "/preview", headers=owner, json=sim | {"finish": "matte"})
+        assert matte_sim.status_code == 200 and matte_sim.content != simulated.content
+        shifted = client.post(url + "/preview", headers=owner, json=sim | {"light_point": [800, 150]})
+        assert shifted.status_code == 200 and shifted.content != simulated.content
+        save_sim = sim | {"preview_id": simulated.headers["x-lighting-preview"]}
+        assert client.post(url + "/variants", headers=owner, json=save_sim | {"light_point": [800, 150]}).status_code == 409
+        saved_sim = client.post(url + "/variants", headers=owner, json=save_sim)
+        assert saved_sim.status_code == 201 and saved_sim.json()["lighting"] == "simulation"
+        assert client.get(f"{API}/variants/{saved_sim.json()['id']}/raster", headers=owner).content == simulated.content
+        manual = sim | {"reference_ids": [], "light_point": None, "glare": [630, 520, 120, 140]}
+        frames = [client.post(url + "/preview", headers=owner, json=manual | {"finish": finish})
+                  for finish in ("matte", "satin", "gloss")]
+        assert all(frame.status_code == 200 for frame in frames)
+        assert len({frame.content for frame in frames}) == 3
+        assert client.post(url + "/preview", headers=owner, json=manual | {"glare": [630, 520, 0, 140]}).status_code == 422
+        save_manual = manual | {"preview_id": frames[-1].headers["x-lighting-preview"]}
+        assert client.post(url + "/variants", headers=owner, json=save_manual | {"glare": [630, 520, 120, 100]}).status_code == 409
+        manual_variant = client.post(url + "/variants", headers=owner, json=save_manual)
+        assert manual_variant.status_code == 201
+        assert client.get(f"{API}/variants/{manual_variant.json()['id']}/raster", headers=owner).content == frames[-1].content
 
 
 def test_local_model_releases_db_and_does_not_rerun_on_save(miniapp_database, monkeypatch):
@@ -182,6 +208,22 @@ def test_browser_renders_and_saves_real_multiview_variants(miniapp_database):
     with serve_miniapp(miniapp_database, TOKEN, port=0) as port, sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": 412, "height": 880}, has_touch=True, is_mobile=True)
+        room = _png(size=(320, 240))
+        converted = []
+
+        def simulate_profile_rejection(route):
+            request = route.request
+            if request.method != "POST":
+                return route.fallback()
+            if request.post_data_buffer == room:
+                converted.append(request.url)
+                return route.fulfill(status=422, json={"code": "unsupported_profile"})
+            if request.headers.get("content-type") == "image/jpeg":
+                assert request.post_data_buffer.startswith(b"\xff\xd8")
+                converted.append(request.url)
+            return route.fallback()
+
+        page.route("**/photos?upload_id=*", simulate_profile_rejection)
         init = json.dumps(launch_data())
         page.route("https://telegram.org/js/telegram-web-app.js", lambda route: route.fulfill(
             content_type="text/javascript", body=f"window.Telegram={{WebApp:{{initData:{init}}}}};",
@@ -191,14 +233,23 @@ def test_browser_renders_and_saves_real_multiview_variants(miniapp_database):
         page.locator("#project-name").fill("Wall")
         page.locator("#project-create").tap()
         expect(page.locator("#project-title")).to_have_text("Wall")
-        expect(page.locator("#photo-file")).to_be_enabled()
-        page.locator("#photo-file").set_input_files(files)
+        expect(page.locator("#photo-file-pick")).to_be_enabled()
+        expect(page.locator("#photo-file")).to_be_hidden()
+        page.locator("#photo-file").set_input_files(files[0])
+        page.locator("#photo-views").set_input_files(files[1])
+        page.locator("#photo-light").set_input_files({"name": "room.png", "mimeType": "image/png",
+                                                       "buffer": room})
+        for slot, filename in (("file", "wall-0.png"), ("views", "wall-1.png"), ("light", "room.png")):
+            expect(page.locator(f"#photo-{slot}-list")).to_contain_text(filename)
+            expect(page.locator(f"#photo-{slot}-list img")).to_be_visible()
         page.locator("#photo-upload").tap()
-        expect(page.locator("#lighting-mode")).to_have_value("views")
+        expect(page.locator("#lighting-mode")).to_have_value("simulation")
+        assert len(converted) == len(set(converted)) == 2
         page.locator("#tool-auto").tap()
         page.locator("#auto-mode").select_option("full")
         page.locator("#selection-run").tap()
         page.locator("#mask-save").tap()
+        page.locator("#lighting-mode").select_option("views")
         frames = []
         for finish in ("matte", "gloss"):
             page.locator("#paint-finish").select_option(finish)
@@ -215,4 +266,13 @@ def test_browser_renders_and_saves_real_multiview_variants(miniapp_database):
         page.locator("#editor-variants").tap()
         expect(page.locator("#variants-list")).to_contain_text("Матовый · По ракурсам")
         expect(page.locator("#variants-list")).to_contain_text("Глянцевый · По ракурсам")
+        page.locator("#editor-color").tap()
+        page.locator("#lighting-mode").select_option("simulation")
+        expect(page.locator("#light-photo option:checked")).to_have_text("room-sRGB.jpg")
+        expect(page.locator("#preview-render")).to_be_disabled()
+        page.locator("#light-map").tap()
+        with page.expect_response(lambda response: response.url.endswith("/preview")) as draft:
+            page.locator("#preview-render").tap()
+        assert draft.value.ok and draft.value.headers["x-lighting-mode"] == "simulation"
+        expect(page.locator("#lighting-status")).to_contain_text("Показан условный блик")
         browser.close()

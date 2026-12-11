@@ -94,7 +94,7 @@ python -m pip check
 python -m app.install_light_model --check --device cuda
 ```
 
-For a CPU evaluation, use the `https://download.pytorch.org/whl/cpu` index with `torch==2.14.1+cpu` instead of the CUDA wheel, and choose `--device cpu`. Do not install both Torch variants into one environment. Only after preflight passes and you accept the license, explicitly install the chosen safetensors (about 2.58 GB for CUDA/FP16, 5.16 GB for CPU/FP32) and configs. The installer and runtime check exact file sizes and hashes; no model code or pickle files are accepted. Use one dedicated, private directory per variant; do not modify it while the bot is running.
+For a GPU not supported by the pinned `cu126` wheel (such as the RTX 5070 Ti), use `torch==2.14.1+cu130` from `https://download.pytorch.org/whl/cu130` with a compatible driver. For a CPU evaluation, use `torch==2.14.1+cpu` from `https://download.pytorch.org/whl/cpu` and choose `--device cpu`. Install only one Torch build per environment. Only after preflight passes and you accept the license, explicitly install the chosen safetensors (about 2.58 GB for CUDA/FP16, 5.16 GB for CPU/FP32) and configs. The installer and runtime check exact file sizes and hashes; no model code or pickle files are accepted. Use one dedicated, private directory per variant; do not modify it while the bot is running.
 
 ```powershell
 $ModelDir = "$env:LOCALAPPDATA\ColorReality\light-model-cuda"

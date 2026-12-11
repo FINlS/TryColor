@@ -140,7 +140,10 @@ def fake_pipeline(monkeypatch):
 
     def check(device):
         torch = SimpleNamespace(Generator=Generator, inference_mode=nullcontext)
-        return light_model._Runtime(torch, Pipe, "cuda:0" if device == "cuda" else "cpu", "fixture-dtype")
+        return light_model._Runtime(
+            torch, Pipe, "cuda:0" if device == "cuda" else "cpu", "fixture-dtype",
+            getattr(state, "torch_version", light_model._TORCH[device][0]),
+        )
 
     monkeypatch.setattr(light_model, "check_runtime", check)
     return state
@@ -203,6 +206,14 @@ def test_fingerprint_covers_weights_seed_and_resolution(model_dir, fake_pipeline
     name = next(iter(light_model._WEIGHTS["cuda"]))
     monkeypatch.setitem(light_model._WEIGHTS["cuda"], name, (4, "0" * 64))
     assert fingerprint() != new_limit
+
+
+def test_fingerprint_distinguishes_cuda_builds(model_dir, fake_pipeline):
+    cu126 = light_model.LocalLightModel(model_dir)
+    fake_pipeline.torch_version = "2.14.1+cu130"
+    cu130 = light_model.LocalLightModel(model_dir)
+    assert cu126.available and cu130.available
+    assert cu126.fingerprint != cu130.fingerprint
 
 
 @pytest.mark.parametrize("bad", ["changed_file", "loader_error", "shape", "nonfinite"])

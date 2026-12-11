@@ -382,15 +382,18 @@ class ProjectMedia:
             raise ImageProcessingError("lighting_invalid_references", "Use independent photos of the same wall.")
         return primary, self.store.read(inputs.mask_raster).data, references
 
-    def lighting_variant(self, inputs, target, finish, mode, accepted, fingerprint):
-        value = _paint_value(target, finish) | {"lighting": mode, "reference_ids": [str(key) for key in accepted],
-                                               "lighting_recipe": fingerprint}
+    def lighting_variant(self, inputs, target, recipe, accepted):
+        value = _paint_value(target, recipe.finish) | {"lighting": recipe.mode, "reference_ids": [str(key) for key in accepted],
+                                                        "lighting_recipe": recipe.fingerprint}
+        if recipe.light_point is not None:
+            value.update(light_point=list(recipe.light_point), light_photo_id=str(recipe.references[0]))
+        if recipe.glare is not None:
+            value["glare"] = list(recipe.glare)
         key, row = self._find_variant(inputs.mask_id, LIGHTING_VERSION, value)
         return value, key, row
 
     def publish_lighting(self, inputs, target, preview):
-        recipe = preview.recipe
-        value, key, row = self.lighting_variant(inputs, target, recipe.finish, recipe.mode, preview.accepted, recipe.fingerprint)
+        value, key, row = self.lighting_variant(inputs, target, preview.recipe, preview.accepted)
         if row is not None:
             if self.store.read(row["raster_id"]).data != preview.png:
                 raise ImageProcessingError("lighting_preview_changed", "The saved result differs from this preview.")

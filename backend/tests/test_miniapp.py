@@ -211,6 +211,11 @@ def test_shared_photo_workflow_and_owner_boundaries(miniapp_database):
         assert len(client.get(project_path + "/photos", headers=auth).json()["items"]) == 2
         assert client.post(endpoint, headers=other | {"Content-Type": "image/png"}, content=original).status_code == 404
         assert client.post(endpoint, headers=image_auth | {"Content-Length": str(21 * 1024**2)}, content=original).status_code == 413
+        bad_profile = BytesIO()
+        photo_with_glint.save(bad_profile, format="JPEG", icc_profile=b"invalid ICC profile")
+        rejected = client.post(project_path + f"/photos?upload_id={uuid4()}",
+                               headers=auth | {"Content-Type": "image/jpeg"}, content=bad_profile.getvalue())
+        assert rejected.status_code == 422 and rejected.json() == {"code": "unsupported_profile"}
 
         path = API + "/photos/" + photo["id"]
         assert client.get(path, headers=auth).json() == photo
@@ -530,13 +535,15 @@ def test_mobile_miniapp_uploads_reference_batch_and_replays_expired_preview(mini
 
         file_picker, upload = page.locator("#photo-file"), page.locator("#photo-upload")
         feedback = page.locator("#feedback-text")
-        file_picker.set_input_files(files)
-        expect(feedback).to_contain_text("не больше трёх фото")
+        views_picker = page.locator("#photo-views")
+        views_picker.set_input_files(files)
+        expect(feedback).to_contain_text("до двух боковых ракурсов")
         expect(upload).to_be_disabled()
         assert not attempts
-        file_picker.set_input_files(files[:3])
-        expect(page.get_by_role("radio")).to_have_count(3)
-        page.get_by_role("radio", name="front.png").check()
+        file_picker.set_input_files(files[1])
+        views_picker.set_input_files([files[0], files[2]])
+        expect(page.locator("#photo-file-list li")).to_have_count(1)
+        expect(page.locator("#photo-views-list li")).to_have_count(2)
         upload.tap()
         expect(page.locator("#upload-status-0")).to_have_text("Загружено")
         expect(page.locator("#upload-status-1")).to_have_text("Загружено")
@@ -545,7 +552,7 @@ def test_mobile_miniapp_uploads_reference_batch_and_replays_expired_preview(mini
         expect(upload).to_have_text("Повторить загрузку")
         upload.tap()
         expect(page.locator("#editor-meta")).to_contain_text("121 × 81")
-        assert [index for index, _ in attempts] == [0, 1, 2, 2]
+        assert [index for index, _ in attempts] == [1, 0, 2, 2]
         first_key, main_key, retry_key, retried = [key for _, key in attempts]
         assert retried == retry_key and len({UUID(key) for key in (first_key, main_key, retry_key)}) == 3
         assert upload_events == [(phase, key) for _, key in attempts for phase in ("start", "response")]
@@ -567,7 +574,7 @@ def test_mobile_miniapp_uploads_reference_batch_and_replays_expired_preview(mini
         expect(second).to_have_value(uploaded[2])
         render.tap()
         expect(status).to_contain_text("Учтено ракурсов: 1 из 2")
-        expect(status).to_contain_text("нельзя оценить глянец")
+        expect(status).to_contain_text("предпросмотры одинаковы")
         expect(save).to_be_enabled()
         assert previews[-1][0] == {"surface_id": surface, "version": 1, "hex": "#97A88C", "finish": "matte",
                                    "lighting": "views", "reference_ids": [uploaded[0], uploaded[2]]}
@@ -627,16 +634,17 @@ def test_mobile_miniapp_uploads_reference_batch_and_replays_expired_preview(mini
         expect(status).to_be_hidden()
 
         page.locator("#back-button").tap()
-        file_picker.set_input_files([files[3], files[0]])
+        file_picker.set_input_files(files[3])
+        views_picker.set_input_files(files[0])
         upload.tap()
         expect(page.locator("#upload-status-0")).to_contain_text("временно недоступен")
-        expect(page.locator("#upload-status-1")).to_have_text("Загружено")
+        expect(page.locator("#upload-status-1")).to_have_text("Готово к загрузке")
         onward = page.locator("#photo-continue")
         expect(onward).to_be_disabled()
-        page.get_by_role("radio", name="left.png").check()
-        onward.tap()
-        expect(page.locator("#editor-meta")).to_contain_text("120 × 80")
-        expect(mode).to_have_value("standard")
+        file_picker.set_input_files(files[1])
+        upload.tap()
+        expect(page.locator("#editor-meta")).to_contain_text("121 × 81")
+        expect(mode).to_have_value("views")
 
         capabilities.update(light_model=False, light_views=False)
         page.goto(f"{url}?photo={main}&surface={surface}")

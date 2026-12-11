@@ -25,7 +25,7 @@ from app.core.config import TelegramSettings
 from app.core.database import connect_database
 from app.image_processing.core import ImageProcessingError, encode_png
 from app.image_processing.light_model import LocalLightModel
-from app.image_processing.lighting import recolor_with_lighting
+from app.image_processing.lighting import recolor_with_lighting, simulate_finish
 from app.image_processing.raster import MAX_IMAGE_BYTES, MAX_MASK_BYTES
 from app.image_processing.smart_mask import SmartSegmenter
 from app.miniapp_auth import INIT_DATA_LIMIT, MiniAppAuth, public_miniapp_url
@@ -61,7 +61,7 @@ def _content_type(request: Request) -> str:
     return request.headers.get("content-type", "").partition(";")[0].strip().lower()
 
 
-async def _body(request: Request, limit: int) -> bytes:
+async def _body(request: Request, limit: int, *, disconnect_code: str = "invalid_input") -> bytes:
     declared = request.headers.get("content-length")
     if declared is not None:
         # Reject oversized bodies before buffering, and check the stream independently.
@@ -76,7 +76,7 @@ async def _body(request: Request, limit: int) -> bytes:
                 raise MiniAppError(413, "too_large")
             data.extend(chunk)
     except ClientDisconnect:
-        raise MiniAppError(400, "invalid_input") from None
+        raise MiniAppError(400, disconnect_code) from None
     return bytes(data)
 
 
@@ -186,6 +186,7 @@ def create_app(settings: TelegramSettings, bot_token: str) -> FastAPI:
         if error.code in {"unsupported_image_type", "mime_mismatch"}:
             return failure(415, "unsupported_media")
         if error.code in {"smart_empty", "insufficient_samples", "empty_mask", "image_sequence", "unsupported_bit_depth",
+                           "unsupported_profile", "unsupported_hdr",
                            "lighting_alignment_failed", "lighting_reconstruction_failed", "lighting_invalid_references",
                           "invalid_image", "invalid_mask", "mask_size_mismatch", "image_dimensions_exceeded", "transparent_image"}:
             return failure(422, error.code)
@@ -304,7 +305,7 @@ def create_app(settings: TelegramSettings, bot_token: str) -> FastAPI:
             raise MiniAppError(415, "unsupported_media")
         with _bounded(work_slots):
             await run_in_threadpool(check_upload, owner, project_id)
-            data = await _body(request, MAX_IMAGE_BYTES)
+            data = await _body(request, MAX_IMAGE_BYTES, disconnect_code="upload_interrupted")
             return await run_in_threadpool(upload_photo, owner, project_id, upload_id, mime, data)
 
     @router.get("/photos/{revision}")
@@ -416,7 +417,7 @@ def create_app(settings: TelegramSettings, bot_token: str) -> FastAPI:
         if not settings.lighting_previews_enabled or (payload.lighting == "iid" and (analyzer is None or not analyzer.available)):
             raise MiniAppError(503, "lighting_unavailable")
         return LightingRecipe(revision, payload.surface_id, payload.version, target.hex, payload.finish, payload.lighting,
-                              tuple(sorted(payload.reference_ids)), recipe_fingerprint(analyzer)), analyzer
+                              tuple(sorted(payload.reference_ids)), recipe_fingerprint(analyzer), payload.light_point, payload.glare), analyzer
 
     def lighting_preview(owner, revision, payload, target):
         recipe, analyzer = enhanced_recipe(revision, payload, target)
@@ -426,14 +427,19 @@ def create_app(settings: TelegramSettings, bot_token: str) -> FastAPI:
             with workspace(owner) as service:
                 inputs = service.lighting_inputs(*args)
                 primary, mask, refs = service.lighting_snapshot(inputs)
-            result = recolor_with_lighting(open_work_png(primary), open_work_png(mask), target.srgb, finish=recipe.finish,
-                                           references=tuple(map(open_work_png, refs)), model=analyzer)
+            image, coverage = open_work_png(primary), open_work_png(mask)
+            if recipe.mode == "simulation":
+                result = simulate_finish(image, coverage, target.srgb, finish=recipe.finish,
+                                         light_point=recipe.light_point, glare=recipe.glare)
+            else:
+                result = recolor_with_lighting(image, coverage, target.srgb, finish=recipe.finish,
+                                               references=tuple(map(open_work_png, refs)), model=analyzer)
             accepted = tuple(recipe.references[index] for index in result.accepted)
             png, status, warnings = encode_png(result.image), result.status, result.warnings
             with workspace(owner) as service:
                 if service.lighting_inputs(*args) != inputs:
                     raise MiniAppError(409, "lighting_preview_changed")
-                _, _, saved = service.lighting_variant(inputs, target, recipe.finish, recipe.mode, accepted, recipe.fingerprint)
+                _, _, saved = service.lighting_variant(inputs, target, recipe, accepted)
                 if saved is not None:
                     png = service.store.read(saved["raster_id"]).data
                     status = "reflections_detected" if "reflections_detected" in saved["warnings"] else "no_reflection_evidence"

@@ -110,6 +110,56 @@ def test_views_exclude_clipping_and_ignore_failed_secondary_reference():
     assert results[0].image.getpixel((320, 110)) == results[1].image.getpixel((320, 110))
 
 
+def test_views_can_align_using_details_near_mask_edges():
+    pigment, shade = _wall()
+    source = pigment * shade
+    source[45:270, 55:365] = 0.25
+    main = Image.fromarray(_rgb(source))
+    mask = Image.new("L", main.size)
+    mask.paste(255, (49, 39, 371, 276))
+    result = recolor_with_lighting(main, mask, _TARGET, finish="gloss", references=(_tilt(source),))
+    assert result.accepted == (0,)
+    assert result.status == "no_reflection_evidence"
+
+
+def test_views_retry_matching_faint_wall_texture(monkeypatch):
+    pigment, shade = _wall()
+    source = 0.25 + 0.18 * (pigment * shade - 0.25)
+    main = Image.fromarray(_rgb(source))
+    mask = Image.new("L", main.size, 255)
+    sift = cv2.SIFT_create
+    thresholds = []
+
+    def detector(**params):
+        thresholds.append(params["contrastThreshold"])
+        return sift(**params)
+
+    monkeypatch.setattr(cv2, "SIFT_create", detector)
+    result = recolor_with_lighting(main, mask, _TARGET, finish="gloss", references=(_tilt(source),))
+    assert result.accepted == (0,)
+    assert result.status == "no_reflection_evidence"
+    assert thresholds == [0.04, 0.008]
+
+
+def test_intrinsic_mode_renders_broad_glint_even_if_reference_is_rejected():
+    pigment, shade = _wall()
+    yy, xx = np.indices(pigment.shape[:2], dtype=np.float32)
+    residual = 0.22 * np.exp(-((xx - 273) ** 2 + (yy - 171) ** 2) / (2 * 19. ** 2))
+    residual = np.broadcast_to(residual[..., None], pigment.shape).copy()
+    main = Image.fromarray(_rgb(pigment * shade + residual))
+    mask = Image.new("L", main.size, 255)
+
+    class Model:
+        def predict(self, image):
+            return pigment, np.broadcast_to(shade, pigment.shape).copy(), residual
+
+    matte, gloss = [recolor_with_lighting(main, mask, _TARGET, finish=finish, model=Model(),
+                                         references=(main.copy(),)) for finish in ("matte", "gloss")]
+    assert matte.accepted == gloss.accepted == ()
+    assert matte.status == gloss.status == "reflections_detected"
+    assert gloss.image.getpixel((273, 171))[1] >= matte.image.getpixel((273, 171))[1] + 4
+
+
 def test_intrinsic_mode_corrects_old_pigment_and_preserves_cast_shadow():
     pigment, shade = _wall()
     pigment[125:245, 275:385] *= 0.58

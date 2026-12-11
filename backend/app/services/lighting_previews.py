@@ -35,6 +35,8 @@ class LightingRecipe:
     mode: EnhancedMode
     references: tuple[UUID, ...]
     fingerprint: str
+    light_point: tuple[int, int] | None = None
+    glare: tuple[int, int, int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)

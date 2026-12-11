@@ -62,7 +62,7 @@ _WEIGHTS = {
         ),
     },
 }
-_TORCH = {"cuda": "2.14.1+cu126", "cpu": "2.14.1+cpu"}
+_TORCH = {"cuda": ("2.14.1+cu126", "2.14.1+cu130"), "cpu": ("2.14.1+cpu",)}
 _PACKAGES = {
     "diffusers": "0.43.0", "transformers": "5.23.0", "huggingface-hub": "1.32.0",
     "accelerate": "1.12.0", "safetensors": "0.8.0", "tokenizers": "0.23.1", "psutil": "7.2.2",
@@ -152,6 +152,7 @@ class _Runtime:
     pipeline_class: Any
     target: str
     dtype: Any
+    torch_version: str
 
 
 def check_runtime(device: str) -> _Runtime:
@@ -159,8 +160,12 @@ def check_runtime(device: str) -> _Runtime:
     if device not in _TORCH:
         raise _unavailable("Unsupported local lighting device.")
     try:
-        missing = []
-        for name, expected in ({"torch": _TORCH[device]} | _PACKAGES).items():
+        try:
+            torch_version = version("torch")
+        except PackageNotFoundError:
+            torch_version = ""
+        missing = [] if torch_version in _TORCH[device] else ["torch (" + " or ".join(_TORCH[device]) + ")"]
+        for name, expected in _PACKAGES.items():
             try:
                 if version(name) == expected:
                     continue
@@ -193,7 +198,7 @@ def check_runtime(device: str) -> _Runtime:
         target, dtype = "cpu", torch.float32
         if device == "cuda":
             if not torch.cuda.is_available():
-                raise _unavailable("The pinned Torch CUDA 12.6 runtime could not initialize a CUDA device.")
+                raise _unavailable("The pinned Torch CUDA runtime could not initialize a CUDA device.")
             if torch.cuda.mem_get_info(0)[0] < _MEMORY_GIB[device] * _GIB:
                 raise _unavailable(f"Local lighting requires at least {_MEMORY_GIB[device]} GiB available CUDA memory.")
             target, dtype = "cuda:0", torch.float16
@@ -209,7 +214,7 @@ def check_runtime(device: str) -> _Runtime:
             output = torch.nn.functional.conv2d(probe, probe[:, :, :3, :3]).cpu().float().numpy()
             if not np.all(output == 9):
                 raise _unavailable("The local lighting runtime device check failed.")
-        return _Runtime(torch, MarigoldIntrinsicsPipeline, target, dtype)
+        return _Runtime(torch, MarigoldIntrinsicsPipeline, target, dtype, torch_version)
     except ImageProcessingError:
         raise
     except Exception:
@@ -226,14 +231,6 @@ class LocalLightModel:
         self._runtime = None
         files = model_files(device)
         self._variant = "fp16" if device == "cuda" else None  # official unsuffixed weights are FP32
-        recipe = {
-            "model": MODEL_ID, "revision": MODEL_REVISION, "files": files,
-            "device": device, "variant": self._variant or "fp32", "torch": _TORCH[device], "packages": _PACKAGES,
-            "numpy": np.__version__, "pillow": pillow_version,
-            "preprocess": "rgb-srgb-bilinear-half-up-no-upscale-v1", "max_side": _MAX_SIDE,
-            "seed": _SEED, "steps": _STEPS, "ensemble": 1, "output": "linear-albedo-shading-residual-hwc",
-        }
-        self._fingerprint = sha256(dumps(recipe, sort_keys=True).encode("ascii")).hexdigest()
         try:
             # Try the cheap inventory check before importing optional dependencies; stream hashes only once.
             model_inventory(self._directory, files)
@@ -242,6 +239,16 @@ class LocalLightModel:
             self._runtime = runtime
         except ImageProcessingError:
             pass
+        recipe = {
+            "model": MODEL_ID, "revision": MODEL_REVISION, "files": files,
+            "device": device, "variant": self._variant or "fp32",
+            "torch": self._runtime.torch_version if self._runtime is not None else _TORCH[device][0],
+            "packages": _PACKAGES,
+            "numpy": np.__version__, "pillow": pillow_version,
+            "preprocess": "rgb-srgb-bilinear-half-up-no-upscale-v1", "max_side": _MAX_SIDE,
+            "seed": _SEED, "steps": _STEPS, "ensemble": 1, "output": "linear-albedo-shading-residual-hwc",
+        }
+        self._fingerprint = sha256(dumps(recipe, sort_keys=True).encode("ascii")).hexdigest()
 
     @property
     def available(self) -> bool:
